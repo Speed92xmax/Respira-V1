@@ -1,0 +1,205 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private smoking cessation progress, consistency baseline, and dopamine vault target for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "consistencyPct": {
+          "type": "number",
+          "description": "Non-punitive monthly consistency percentage from 0 to 100."
+        },
+        "smokeFreeStartedAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds when the user began their current journey."
+        },
+        "habitWins": {
+          "type": "number",
+          "description": "Total completed breathwork and counter-routine wins."
+        },
+        "dailySpendUsd": {
+          "type": "number",
+          "description": "Estimated daily tobacco spending in USD."
+        },
+        "rewardTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "rewardSaved": {
+          "type": "number",
+          "description": "Total USD allocated toward the current reward."
+        },
+        "rewardGoal": {
+          "type": "number",
+          "description": "Target USD cost for the reward."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "consistencyPct",
+        "smokeFreeStartedAtMs",
+        "habitWins",
+        "dailySpendUsd",
+        "rewardTitle",
+        "rewardSaved",
+        "rewardGoal",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TriggerProtocol": {
+      "title": "Trigger Protocol",
+      "description": "Pre-planned If-Then counter-routine linked to a specific craving trigger.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "immediateStep": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 320
+        },
+        "contextCue": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "timerSeconds": {
+          "type": "number",
+          "description": "Execution timer duration in seconds (30 to 1800)."
+        },
+        "completedCount": {
+          "type": "number",
+          "description": "Number of times this counter-routine was completed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "label",
+        "immediateStep",
+        "contextCue",
+        "timerSeconds",
+        "completedCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ActivityLog": {
+      "title": "Activity Log",
+      "description": "Immutable chronological record of breathwork sessions, counter-routine wins, reward deposits, and guilt-free lapse check-ins.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["breathwork_win", "protocol_win", "lapse", "reward_deposit"]
+        },
+        "triggerTag": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "amountUsd": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "type", "triggerTag", "note", "amountUsd", "createdAt"]
+    },
+    "SavedInsight": {
+      "title": "Saved Insight",
+      "description": "Bookmarked search-grounded clinical smoking cessation insight with verified source links.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 3000
+        },
+        "sources": {
+          "type": "array",
+          "description": "Up to 8 grounded source citations."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "query", "summary", "sources", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user progress profile and dopamine vault configuration."
+    },
+    "/users/{userId}/triggers/{triggerId}": {
+      "schema": { "$ref": "#/entities/TriggerProtocol" },
+      "description": "Owner-only pre-planned If-Then trigger counter-routines."
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Owner-only append-only activity log of wins, deposits, and guilt-free lapses."
+    },
+    "/users/{userId}/savedInsights/{insightId}": {
+      "schema": { "$ref": "#/entities/SavedInsight" },
+      "description": "Owner-only saved search-grounded research insights."
+    }
+  }
+}

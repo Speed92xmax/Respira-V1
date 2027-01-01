@@ -1,0 +1,231 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isOwner(userId) {
+      return isVerified() && isValidId(userId) && request.auth.uid == userId;
+    }
+    function isOwnerListing(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'displayName',
+          'consistencyPct',
+          'smokeFreeStartedAtMs',
+          'habitWins',
+          'dailySpendUsd',
+          'rewardTitle',
+          'rewardSaved',
+          'rewardGoal',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'consistencyPct',
+          'smokeFreeStartedAtMs',
+          'habitWins',
+          'dailySpendUsd',
+          'rewardTitle',
+          'rewardSaved',
+          'rewardGoal',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.consistencyPct is number && data.consistencyPct >= 0 && data.consistencyPct <= 100
+        && data.smokeFreeStartedAtMs is number && data.smokeFreeStartedAtMs > 0
+        && data.habitWins is number && data.habitWins >= 0 && data.habitWins <= 100000
+        && data.dailySpendUsd is number && data.dailySpendUsd >= 0 && data.dailySpendUsd <= 500
+        && data.rewardTitle is string && data.rewardTitle.size() >= 1 && data.rewardTitle.size() <= 80
+        && data.rewardSaved is number && data.rewardSaved >= 0 && data.rewardSaved <= 100000
+        && data.rewardGoal is number && data.rewardGoal >= 1 && data.rewardGoal <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: TriggerProtocol
+    function isValidTriggerProtocol(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'label',
+          'immediateStep',
+          'contextCue',
+          'timerSeconds',
+          'completedCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'label',
+          'immediateStep',
+          'contextCue',
+          'timerSeconds',
+          'completedCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 40
+        && data.immediateStep is string && data.immediateStep.size() >= 4 && data.immediateStep.size() <= 320
+        && data.contextCue is string && data.contextCue.size() <= 140
+        && data.timerSeconds is number && data.timerSeconds >= 30 && data.timerSeconds <= 1800
+        && data.completedCount is number && data.completedCount >= 0 && data.completedCount <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ActivityLog (append-only)
+    function isValidActivityLog(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'type',
+          'triggerTag',
+          'note',
+          'amountUsd',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'type',
+          'triggerTag',
+          'note',
+          'amountUsd',
+          'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.type in ['breathwork_win', 'protocol_win', 'lapse', 'reward_deposit']
+        && data.triggerTag is string && data.triggerTag.size() >= 1 && data.triggerTag.size() <= 60
+        && data.note is string && data.note.size() <= 280
+        && data.amountUsd is number && data.amountUsd >= 0 && data.amountUsd <= 10000
+        && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: SavedInsight (append-only)
+    function isValidSourceEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['title', 'url'])
+        && entry.keys().hasOnly(['title', 'url'])
+        && entry.title is string && entry.title.size() >= 1 && entry.title.size() <= 160
+        && entry.url is string && entry.url.size() >= 8 && entry.url.size() <= 500
+        && entry.url.matches('^https?://.+');
+    }
+
+    function isValidSavedInsight(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'query',
+          'summary',
+          'sources',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'query',
+          'summary',
+          'sources',
+          'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.query is string && data.query.size() >= 2 && data.query.size() <= 180
+        && data.summary is string && data.summary.size() >= 4 && data.summary.size() <= 3000
+        && data.sources is list && data.sources.size() <= 8
+        && (data.sources.size() == 0 || isValidSourceEntry(data.sources[0]))
+        && data.createdAt is timestamp;
+    }
+
+    // Private User Profile
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update metrics or habit wins
+          incoming().diff(existing()).affectedKeys().hasOnly(['consistencyPct', 'habitWins', 'updatedAt']) ||
+          // Action: Update reward vault
+          incoming().diff(existing()).affectedKeys().hasOnly(['rewardTitle', 'rewardSaved', 'rewardGoal', 'updatedAt']) ||
+          // Action: Update profile/settings
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'smokeFreeStartedAtMs', 'dailySpendUsd', 'rewardTitle', 'rewardSaved', 'rewardGoal', 'updatedAt'])
+        );
+      allow delete: if isOwner(userId);
+
+      // Subcollection: If-Then Trigger Protocols
+      match /triggers/{triggerId} {
+        allow get: if isOwner(userId) && isValidId(triggerId);
+        allow list: if isOwnerListing(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(triggerId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidTriggerProtocol(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(triggerId)
+          && isValidTriggerProtocol(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Log completion
+            incoming().diff(existing()).affectedKeys().hasOnly(['completedCount', 'updatedAt']) ||
+            // Action: Edit routine text
+            incoming().diff(existing()).affectedKeys().hasOnly(['label', 'immediateStep', 'contextCue', 'timerSeconds', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) && isValidId(triggerId);
+      }
+
+      // Subcollection: Immutable Activity Logs
+      match /logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwnerListing(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(logId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidActivityLog(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      // Subcollection: Saved Research Insights
+      match /savedInsights/{insightId} {
+        allow get: if isOwner(userId) && isValidId(insightId);
+        allow list: if isOwnerListing(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(insightId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidSavedInsight(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(insightId);
+      }
+    }
+  }
+}

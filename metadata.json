@@ -1,0 +1,6 @@
+{
+  "name": "Respira",
+  "description": "Minimalist, scientifically-backed smoking cessation companion with box breathing, trigger counter-routines, reward tracking, and guilt-free check-ins.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

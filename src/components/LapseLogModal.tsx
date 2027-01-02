@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Wind, X } from 'lucide-react';
 import { LapseTriggerOption, LIMITS } from '../types';
 
@@ -10,10 +10,10 @@ interface LapseLogModalProps {
 }
 
 const TRIGGER_OPTIONS: LapseTriggerOption[] = [
-  'Stress',
+  'Estrés',
   'Alcohol',
-  'Social context',
-  'Habit auto-pilot',
+  'Contexto social',
+  'Piloto automático',
 ];
 
 export function LapseLogModal({
@@ -25,6 +25,14 @@ export function LapseLogModal({
   const [selectedTrigger, setSelectedTrigger] = useState<LapseTriggerOption | null>(null);
   const [note, setNote] = useState('');
   const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const handleSave = () => {
     if (!selectedTrigger) return;

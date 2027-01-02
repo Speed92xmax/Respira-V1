@@ -1,8 +1,30 @@
-export type AppTab = 'home' | 'breathwork' | 'triggers' | 'insights';
+export type AppTab = 'home' | 'breathwork' | 'triggers' | 'calendar' | 'insights';
 
-export type LogType = 'breathwork_win' | 'protocol_win' | 'lapse' | 'reward_deposit';
+export type LogType =
+  | 'breathwork_win'
+  | 'protocol_win'
+  | 'lapse'
+  | 'reward_deposit'
+  | 'cigarette';
 
-export type LapseTriggerOption = 'Stress' | 'Alcohol' | 'Social context' | 'Habit auto-pilot';
+export type LapseTriggerOption =
+  | 'Estrés'
+  | 'Alcohol'
+  | 'Contexto social'
+  | 'Piloto automático'
+  | 'Café'
+  | 'Después de comer';
+
+export type PlanPhase = 'onboarding' | 'observe' | 'reduce' | 'quit' | 'recover';
+
+export type ClockSlot =
+  | 'wake'
+  | 'midmorning'
+  | 'lunch'
+  | 'afternoon'
+  | 'leave'
+  | 'dinner'
+  | 'night';
 
 export interface SourceLink {
   title: string;
@@ -53,7 +75,50 @@ export interface ResearchResponse {
   sources: SourceLink[];
 }
 
-// Shared validation bounds matching firebase-blueprint.json & firestore.rules
+export interface SmokeEvent {
+  id: string;
+  atMs: number;
+  triggerTag: string;
+  offSchedule: boolean;
+  overQuota: boolean;
+  duringQuit: boolean;
+  slot: ClockSlot;
+  contextOption: string | null;
+  contextNote: string | null;
+  contextSkipped: boolean;
+  firstOfDay: boolean;
+}
+
+export interface PackPurchase {
+  id: string;
+  atMs: number;
+  price: number;
+  cigsPerPack: number;
+}
+
+export interface QuitPlan {
+  phase: PlanPhase;
+  baselineCigsPerDay: number;
+  packPrice: number;
+  cigsPerPack: number;
+  wakeHour: number;
+  wakeMinute: number;
+  sleepHour: number;
+  sleepMinute: number;
+  observeStartedAtMs: number;
+  observeDays: number;
+  quitDate: string;
+  reduceStartedAtMs: number;
+  lastCigaretteAtMs: number | null;
+  smokeEvents: SmokeEvent[];
+  recoveryUntilMs: number | null;
+  recoveryQuota: number;
+  skipObserve: boolean;
+  packOpenedAtMs: number;
+  packSmokedAdjust: number;
+  packPurchases: PackPurchase[];
+}
+
 export const LIMITS = {
   DISPLAY_NAME_MAX: 80,
   TRIGGER_LABEL_MAX: 40,
@@ -69,6 +134,8 @@ export const LIMITS = {
   QUERY_MAX: 180,
   SUMMARY_MAX: 3000,
   MAX_SOURCES: 6,
+  CIGS_PER_DAY_MAX: 80,
+  PACK_PRICE_MAX: 80,
 } as const;
 
 export const ASSETS = {

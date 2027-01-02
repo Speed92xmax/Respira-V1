@@ -1,246 +1,527 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, Plus, Wind } from 'lucide-react';
-import { ActivityLog, ASSETS, TriggerProtocol, UserProfile } from '../types';
-import { formatDurationParts, formatRelativeTime } from '../lib/defaults';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronRight, Settings, Wind } from 'lucide-react';
+import { ActivityLog, QuitPlan, TriggerProtocol, UserProfile } from '../types';
+import { formatDurationParts } from '../lib/defaults';
+import {
+  canSmokeNow,
+  eventContextLabel,
+  eventsOnDay,
+  daysBetween,
+  formatClock,
+  formatElapsed,
+  formatMoney,
+  habitPortrait,
+  pricePerCig,
+  remainingInPack,
+  smokedFromOpenPack,
+  spentOnPacks,
+  spentOnSmoked,
+  localDateKey,
+  nextAllowedAtMs,
+  observeDaysElapsed,
+  observedAverage,
+  resolvePhase,
+  smokedToday,
+  todayQuota,
+  totalSaved,
+  waitPlanSuggestion,
+} from '../lib/plan';
+import { HabitPortrait } from './HabitPortrait';
 
 interface HomeDashboardProps {
   profile: UserProfile;
+  plan: QuitPlan;
   triggers: TriggerProtocol[];
   logs: ActivityLog[];
   onStartBreathing: () => void;
   onSelectTrigger: (trigger: TriggerProtocol) => void;
-  onOpenLapseLog: () => void;
-  onDepositReward: (amountUsd: number) => void;
+  onStartReduce: () => void;
   onEditReward: () => void;
+  onOpenLogDetail: () => void;
+  onBuyPack: () => void;
+  onEditPack: () => void;
+}
+
+function useNewIds(ids: string[]) {
+  const seen = useRef(new Set<string>());
+  const primed = useRef(false);
+  const entered = useRef(new Set<string>());
+  if (primed.current) {
+    for (const id of ids) {
+      if (!seen.current.has(id)) entered.current.add(id);
+    }
+  }
+  const idKey = ids.join('\u0001');
+  useEffect(() => {
+    for (const id of ids) seen.current.add(id);
+    primed.current = true;
+  }, [idKey]);
+  return entered.current;
+}
+
+function FollowProgress({
+  value,
+  max,
+  label,
+}: {
+  value: number;
+  max: number;
+  label: string;
+}) {
+  const safeMax = Math.max(1, max);
+  const clamped = Math.min(safeMax, Math.max(0, value));
+  const pct = clamped / safeMax;
+
+  return (
+    <div
+      className="mt-[8px] h-[6px] overflow-hidden rounded-full bg-white/10"
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={safeMax}
+      aria-valuenow={clamped}
+    >
+      <div
+        className="progress-fill h-full rounded-full bg-[#8f9d77] origin-left"
+        style={{ transform: `scaleX(${pct})` }}
+      />
+    </div>
+  );
+}
+
+function LastCigaretteStatus({ atMs, nowMs }: { atMs: number | null; nowMs: number }) {
+  if (!atMs) {
+    return (
+      <p className="mt-[8px] text-[13px] leading-5 text-[#9AABBA]">Todavía no hay un cigarro registrado.</p>
+    );
+  }
+
+  return (
+    <p className="mt-[8px] text-[15px] leading-5 text-[#D5DDE4]">
+      Último cigarro{' '}
+      <span className="font-medium tabular-nums text-white">{formatElapsed(atMs, nowMs).toLowerCase()}</span>
+    </p>
+  );
+}
+
+function QuotaTrack({
+  smoked,
+  quota,
+  countPulse,
+}: {
+  smoked: number;
+  quota: number;
+  countPulse: boolean;
+}) {
+  const slots = Math.max(0, quota);
+  const useTicks = slots > 0 && slots <= 20;
+
+  return (
+    <div className="space-y-2">
+      {useTicks ? (
+        <div className="flex flex-wrap gap-1" aria-hidden="true">
+          {Array.from({ length: slots }, (_, i) => (
+            <span
+              key={i}
+              className={`h-2.5 flex-1 min-w-[8px] max-w-[18px] rounded-sm ${
+                i < smoked ? 'bg-[#C4A484]' : 'bg-[#4E8768]'
+              }`}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="h-2.5 rounded-full bg-[#243038] overflow-hidden" aria-hidden="true">
+          <div
+            className="progress-fill h-full rounded-full bg-[#C4A484] origin-left"
+            style={{ transform: `scaleX(${slots ? Math.min(1, smoked / slots) : 0})` }}
+          />
+        </div>
+      )}
+      <p className="type-metric tabular-nums text-white">
+        <span className={`count-pop ${countPulse ? 'is-on' : ''}`}>{smoked}</span>
+        <span className="text-[15px] font-medium tracking-normal text-[#9AABBA]">/{quota}</span>
+      </p>
+    </div>
+  );
 }
 
 export function HomeDashboard({
   profile,
+  plan,
   triggers,
   logs,
   onStartBreathing,
   onSelectTrigger,
-  onOpenLapseLog,
-  onDepositReward,
+  onStartReduce,
   onEditReward,
+  onOpenLogDetail,
+  onBuyPack,
+  onEditPack,
 }: HomeDashboardProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [imgFailed, setImgFailed] = useState(false);
+  const prevSmoked = useRef<number | null>(null);
+  const [countPulse, setCountPulse] = useState(false);
+  const headerReady = useRef(false);
+  const shownPhase = useRef<string | null>(null);
+  const shownTitleRef = useRef<string | null>(null);
+  const followLineRef = useRef('');
+  const [headerOut, setHeaderOut] = useState(false);
+  const [shownTitle, setShownTitle] = useState<string | null>(null);
+  const [shownFollow, setShownFollow] = useState<string | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  const duration = formatDurationParts(nowMs - profile.smokeFreeStartedAtMs);
-  const rewardPct = Math.min(100, Math.round((profile.rewardSaved / Math.max(1, profile.rewardGoal)) * 100));
-  const quickTriggers = triggers.slice(0, 3);
-  const recentLogs = logs.slice(0, 3);
+  const phase = resolvePhase(plan, nowMs);
+  const quota = todayQuota(plan, nowMs);
+  const smoked = smokedToday(plan, nowMs);
+  const saved = totalSaved(plan, nowMs);
+  const nextAt = nextAllowedAtMs(plan, nowMs);
+  const allowed = canSmokeNow(plan, nowMs);
+  const observeElapsed = observeDaysElapsed(plan, nowMs);
+  const duration = formatDurationParts(
+    profile.smokeFreeStartedAtMs ? nowMs - profile.smokeFreeStartedAtMs : 0
+  );
+  const remaining = phase === 'observe' ? null : Math.max(0, quota - smoked);
+  const waiting = phase !== 'observe' && phase !== 'quit' && !allowed;
+  const todayEvents = eventsOnDay(plan.smokeEvents, localDateKey(nowMs));
+  const previewEvents = [...todayEvents].reverse().slice(0, 5);
+  const portrait = phase === 'observe' ? habitPortrait(plan, nowMs) : null;
+  const waitHint = waiting ? waitPlanSuggestion(plan, nowMs) : null;
+  const waitProtocol = waitHint?.protocolId
+    ? triggers.find((trigger) => trigger.id === waitHint.protocolId) || null
+    : null;
+  const newTodayIds = useNewIds(previewEvents.map((event) => event.id));
 
-  const hour = new Date(nowMs).getHours();
-  const greeting =
-    hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const observeDay = Math.min(plan.observeDays, observeElapsed + 1);
+  const reduceDay =
+    daysBetween(localDateKey(plan.reduceStartedAtMs || nowMs), localDateKey(nowMs)) + 1;
+
+  const moduleTitle =
+    phase === 'observe' ? 'Observar' : phase === 'quit' ? 'Día 0' : phase === 'recover' ? 'Recuperar' : 'Reducir';
+
+  const followLine =
+    phase === 'observe'
+      ? `Día ${observeDay} de ${plan.observeDays}`
+      : phase === 'quit' || phase === 'recover'
+        ? `Sin fumar ${duration.days}d ${duration.hours}h ${duration.minutes}m`
+        : waiting && nextAt
+          ? `Día ${reduceDay} · siguiente a las ${formatClock(nextAt)}`
+          : remaining != null
+            ? `Día ${reduceDay} · quedan ${remaining} de ${quota}`
+            : `Día ${reduceDay}`;
+
+  followLineRef.current = followLine;
+
+  const reduceSpan = Math.max(
+    1,
+    daysBetween(localDateKey(plan.reduceStartedAtMs || nowMs), plan.quitDate)
+  );
+  const progress =
+    phase === 'observe'
+      ? { value: observeDay, max: plan.observeDays, label: `Progreso de observar: día ${observeDay} de ${plan.observeDays}` }
+      : phase === 'recover'
+        ? {
+            value: Math.min(
+              48,
+              Math.max(0, Math.floor((nowMs - ((plan.recoveryUntilMs || nowMs) - 48 * 36e5)) / 36e5))
+            ),
+            max: 48,
+            label: 'Progreso de recuperación de 48 horas',
+          }
+        : phase === 'quit'
+          ? null
+          : { value: Math.min(reduceSpan, reduceDay), max: reduceSpan, label: `Progreso de reducir: día ${reduceDay} de ${reduceSpan}` };
+
+  useEffect(() => {
+    if (prevSmoked.current == null) {
+      prevSmoked.current = smoked;
+      return;
+    }
+    if (prevSmoked.current === smoked) return;
+    prevSmoked.current = smoked;
+    setCountPulse(true);
+    const id = window.setTimeout(() => setCountPulse(false), 160);
+    return () => window.clearTimeout(id);
+  }, [smoked]);
+
+  useEffect(() => {
+    if (!headerReady.current) {
+      headerReady.current = true;
+      shownPhase.current = phase;
+      shownTitleRef.current = moduleTitle;
+      setShownTitle(moduleTitle);
+      setShownFollow(followLine);
+      return;
+    }
+    if (shownPhase.current === phase && shownTitleRef.current === moduleTitle) return;
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) {
+      shownPhase.current = phase;
+      shownTitleRef.current = moduleTitle;
+      setShownTitle(moduleTitle);
+      setShownFollow(followLineRef.current);
+      setHeaderOut(false);
+      return;
+    }
+    setHeaderOut(true);
+    const nextPhase = phase;
+    const nextTitle = moduleTitle;
+    const id = window.setTimeout(() => {
+      shownPhase.current = nextPhase;
+      shownTitleRef.current = nextTitle;
+      setShownTitle(nextTitle);
+      setShownFollow(followLineRef.current);
+      setHeaderOut(false);
+    }, 200);
+    return () => window.clearTimeout(id);
+  }, [phase, moduleTitle]);
+
+  useEffect(() => {
+    if (headerOut) return;
+    if (shownPhase.current !== phase || shownTitleRef.current !== moduleTitle) return;
+    setShownFollow(followLine);
+  }, [followLine, headerOut, phase, moduleTitle]);
+
+  const headerTitle = shownTitle ?? moduleTitle;
+  const headerFollow = shownFollow ?? followLine;
 
   return (
-    <div className="space-y-6 pb-8">
-      {/* Minimal User Greeting & Non-Punitive Metric */}
-      <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-1">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#F1F3F5] [text-wrap:balance]">
-            {greeting}, {profile.displayName}
-          </h1>
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-[#94A3B2]">
-            <span className="text-[#F1F3F5]/90 font-medium tabular-nums">
-              {profile.consistencyPct}% consistency this month
-            </span>
-            <span aria-hidden="true" className="text-[#4B5967]">
-              ·
-            </span>
-            <span className="tabular-nums">{profile.habitWins} habit wins</span>
-          </div>
+    <div className="pb-4">
+      <style>{`
+        details.calendar-details {
+          interpolate-size: allow-keywords;
+        }
+        details.calendar-details::details-content {
+          overflow: hidden;
+          transition:
+            height 200ms var(--ease-out),
+            opacity 200ms var(--ease-out),
+            content-visibility 200ms allow-discrete;
+        }
+        details.calendar-details:not([open])::details-content {
+          height: 0;
+          opacity: 0;
+        }
+        details.calendar-details[open]::details-content {
+          height: auto;
+          opacity: 1;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          details.calendar-details::details-content {
+            transition: opacity 200ms var(--ease-out);
+            height: auto;
+          }
+        }
+      `}</style>
+      <header className="mb-[24px]">
+        <div className={`crossfade-soft ${headerOut ? 'is-out' : ''}`}>
+        <h1 className="m-0 text-[38px] font-bold leading-[42px] tracking-[-0.03em] text-white">{headerTitle}</h1>
+        <p className="mt-[4px] text-[14px] font-bold leading-[18px] tracking-[0.01em] text-[#8f9d77]">{headerFollow}</p>
         </div>
+        {progress ? <FollowProgress value={progress.value} max={progress.max} label={progress.label} /> : null}
+      </header>
 
-        {/* Discreet Smoke-Free Timer */}
-        <div className="flex items-baseline gap-2.5 text-[#94A3B2] shrink-0">
-          <span className="text-xs tracking-wide text-[#94A3B2]">Smoke-free</span>
-          <span
-            className="font-mono text-sm sm:text-base font-medium text-[#F1F3F5] tabular-nums"
-            aria-label={`Smoke-free for ${duration.days} days, ${duration.hours} hours, ${duration.minutes} minutes, ${duration.seconds} seconds`}
-          >
-            {duration.days}d {duration.hours}h {duration.minutes}m {duration.seconds}s
-          </span>
-        </div>
-      </section>
-
-      {/* Hero Section: Prominent Soft-Glow Action Button */}
-      <section className="bg-[#181E24] rounded-2xl border border-[#262F38] p-5 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div className="max-w-xl">
-          <p className="text-xs text-[#94A3B2] mb-2">Acute craving intervention · 4-4-4-4 method</p>
-          <h2 className="text-xl sm:text-2xl font-semibold text-[#F1F3F5] tracking-tight [text-wrap:balance]">
-            Ride out the wave before it peaks
-          </h2>
-          <p className="mt-2 text-sm text-[#94A3B2] leading-relaxed">
-            Most nicotine cravings crest and soften within four minutes. Slow your exhale to calm your nervous system immediately.
-          </p>
-        </div>
-
+      <div className="flex flex-col gap-[12px]">
+      <section aria-label="Resumen de hoy" className="glass-card-elevated rounded-2xl">
         <button
-          onClick={onStartBreathing}
-          className="soft-sage-glow w-full lg:w-auto lg:min-w-[300px] min-h-[76px] rounded-2xl bg-[#4E8768] hover:bg-[#5A9976] active:scale-[0.99] transition-all duration-150 px-6 py-4 text-left flex items-center justify-between gap-4 shrink-0"
+          type="button"
+          onClick={onOpenLogDetail}
+          className="press-row w-full rounded-2xl px-[16px] py-[12px] text-left"
+          aria-label="Ver todos los registros"
         >
-          <div>
-            <div className="flex items-center gap-2 text-base sm:text-lg font-semibold text-[#F1F3F5]">
-              <Wind className="w-5 h-5 shrink-0" aria-hidden="true" />
-              <span>Surge Urge / Breathe</span>
+        {phase === 'observe' ? (
+          <>
+            <p className="type-label text-[#8f9d77]">Hoy</p>
+            <div className="mt-0.5 flex items-baseline gap-2">
+              <span className={`type-metric tabular-nums text-white count-pop ${countPulse ? 'is-on' : ''}`}>{smoked}</span>
+              <h2 className="text-[15px] text-[#9AABBA]">{' '}registrados</h2>
             </div>
-            <p className="mt-0.5 text-xs sm:text-sm text-[#F1F3F5]/85">
-              Neutralize the craving wave in 4 mins
+            <LastCigaretteStatus atMs={plan.lastCigaretteAtMs} nowMs={nowMs} />
+            {previewEvents.length > 0 ? (
+              <ul className="mt-[8px] divide-y divide-white/5">
+                {previewEvents.map((event) => (
+                  <li
+                    key={event.id}
+                    className={`py-[6px] flex justify-between gap-3 ${newTodayIds.has(event.id) ? 'enter-fade-up' : ''}`}
+                  >
+                    <span className="truncate text-[14px] font-bold leading-[18px] tracking-[0.01em] text-[#8f9d77]">
+                      {eventContextLabel(event)}
+                    </span>
+                    <span className="text-[12px] text-[#9AABBA] tabular-nums shrink-0">
+                      {formatClock(event.atMs)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-[6px] text-[13px] text-[#9AABBA]">Aún no hay cigarrillos de hoy.</p>
+            )}
+          </>
+        ) : (
+          <>
+            <p className="type-label text-[#8f9d77]">Hoy</p>
+            <div className="mt-2">
+              <QuotaTrack smoked={smoked} quota={quota} countPulse={countPulse} />
+            </div>
+            <LastCigaretteStatus atMs={plan.lastCigaretteAtMs} nowMs={nowMs} />
+            <p className="mt-2 text-[13px] text-[#B7C3CE]">
+              Ahorrado {formatMoney(saved)}
+              <span className="text-[#9AABBA]"> · basal {plan.baselineCigsPerDay}</span>
             </p>
-          </div>
-          <ArrowRight className="w-5 h-5 text-[#F1F3F5] shrink-0" aria-hidden="true" />
+          </>
+        )}
+        <p className="mt-[10px] flex items-center justify-between gap-3 text-[13px] font-medium text-[#8f9d77]">
+          Ver todos los registros
+          <ChevronRight className="w-4 h-4" aria-hidden="true" />
+        </p>
         </button>
       </section>
 
-      {/* Bento Grid */}
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Card A: Dopamine Vault */}
-        <article className="lg:col-span-7 bg-[#181E24] rounded-2xl border border-[#262F38] overflow-hidden flex flex-col sm:flex-row">
-          <div className="sm:w-5/12 relative bg-[#14191E] min-h-[168px] sm:min-h-0 shrink-0">
-            {!imgFailed ? (
-              <img
-                src={ASSETS.headphones}
-                alt={profile.rewardTitle}
-                referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#2B4C5F]/40 via-[#181E24] to-[#4E8768]/25 p-6 text-center">
-                <span className="text-xs text-[#94A3B2]">{profile.rewardTitle}</span>
-              </div>
-            )}
-            <div
-              className="hidden sm:block absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#181E24] to-transparent pointer-events-none"
-              aria-hidden="true"
-            />
-          </div>
-
-          <div className="flex-1 p-5 sm:p-6 flex flex-col justify-between gap-5">
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <span className="text-xs text-[#94A3B2]">Dopamine Vault</span>
-                <button
-                  onClick={onEditReward}
-                  className="text-xs text-[#94A3B2] hover:text-[#F1F3F5] transition-colors whitespace-nowrap shrink-0 min-h-[32px] px-1"
-                >
-                  Edit target
-                </button>
-              </div>
-              <h3 className="text-lg font-semibold text-[#F1F3F5] leading-snug">
-                {profile.rewardTitle}
-              </h3>
-              <p className="mt-1 font-mono text-sm sm:text-base text-[#F1F3F5] tabular-nums">
-                ${profile.rewardSaved} / ${profile.rewardGoal}{' '}
-                <span className="text-[#94A3B2] font-sans text-sm">saved ({rewardPct}%)</span>
-              </p>
-
-              {/* Progress Bar */}
-              <div
-                className="mt-4 h-2.5 w-full rounded-full bg-[#222B33] overflow-hidden"
-                role="progressbar"
-                aria-valuenow={rewardPct}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label={`${profile.rewardTitle} savings progress`}
-              >
-                <div
-                  className="h-full rounded-full bg-[#4E8768] transition-transform duration-300 origin-left"
-                  style={{ transform: `scaleX(${rewardPct / 100})` }}
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <span className="text-xs text-[#94A3B2] tabular-nums">
-                ${Math.max(0, profile.rewardGoal - profile.rewardSaved)} remaining
-              </span>
-              <button
-                onClick={() => onDepositReward(10)}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#2B4C5F]/70 hover:bg-[#2B4C5F] text-[#F1F3F5] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Add $10 saved</span>
-              </button>
-            </div>
-          </div>
-        </article>
-
-        {/* Card B: Trigger Shortcuts */}
-        <article className="lg:col-span-5 bg-[#181E24] rounded-2xl border border-[#262F38] p-5 sm:p-6 flex flex-col justify-between gap-5">
-          <div>
-            <p className="text-xs text-[#94A3B2] mb-1.5">Trigger Shortcuts</p>
-            <h3 className="text-lg font-semibold text-[#F1F3F5]">Risky moment? Launch your plan</h3>
-            <p className="mt-1.5 text-sm text-[#94A3B2] leading-relaxed">
-              Tap a cue to open your pre-planned If-Then counter-routine and 3-minute reset timer.
-            </p>
-
-            <div className="mt-5 flex flex-wrap gap-2.5">
-              {quickTriggers.map((trigger) => (
-                <button
-                  key={trigger.id}
-                  onClick={() => onSelectTrigger(trigger)}
-                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#1E262D] hover:bg-[#2B4C5F]/55 border border-[#2C3742] hover:border-[#4E8768]/60 text-sm font-medium text-[#F1F3F5] transition-colors whitespace-nowrap shrink-0"
-                >
-                  {trigger.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-[#262F38] flex items-center justify-between gap-3">
-            <span className="text-xs text-[#94A3B2]">Had a slip? No streak reset.</span>
+      {waiting && waitHint ? (
+        <section className="enter-fade-up glass-card rounded-2xl px-[16px] py-[12px] space-y-2">
+          <p className="text-sm text-[#D5DDE4]">
+            {waitHint.context
+              ? `En esta franja suele pasar: ${waitHint.context}.`
+              : `Ahora es ${waitHint.slotLabel.toLowerCase()}.`}
+          </p>
+          {waitProtocol ? (
             <button
-              onClick={onOpenLapseLog}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold text-[#94A3B2] hover:text-[#F1F3F5] hover:bg-[#222B33] transition-colors whitespace-nowrap shrink-0"
+              type="button"
+              onClick={() => onSelectTrigger(waitProtocol)}
+              className="pressable min-h-[44px] text-sm text-[#A8D4B5]"
             >
-              Log check-in
+              Plan para este momento: {waitProtocol.label}
             </button>
-          </div>
-        </article>
-      </section>
+          ) : (
+            <p className="text-xs text-[#9AABBA]">Si llega la gana, usa uno de tus planes.</p>
+          )}
+        </section>
+      ) : null}
 
-      {/* Quiet Recent Momentum List */}
-      <section className="bg-[#181E24] rounded-2xl border border-[#262F38] p-5 sm:p-6">
-        <div className="flex items-center justify-between gap-4 mb-4">
-          <h3 className="text-base font-semibold text-[#F1F3F5]">Recent momentum</h3>
-          <span className="text-xs text-[#94A3B2] tabular-nums">{logs.length} total entries</span>
+      {phase === 'quit' || waiting ? (
+        <div className={`space-y-2 ${waiting ? 'enter-fade-up' : ''}`}>
+          <button
+            onClick={onStartBreathing}
+            className="pressable w-full min-h-[64px] rounded-2xl bg-[#4E8768] hover:bg-[#5A9976] px-5 py-4 text-left"
+          >
+            <span className="flex items-center gap-2 text-lg font-semibold text-[#12161A]">
+              <Wind className="w-5 h-5" aria-hidden="true" />
+              {phase === 'quit' ? 'Respirar ahora' : 'Esperar con respiración'}
+            </span>
+          </button>
         </div>
+      ) : phase !== 'observe' ? (
+        <button
+          onClick={onStartBreathing}
+          className="pressable w-full min-h-[48px] rounded-2xl border border-[#3A4652] bg-[#1A2229] text-sm font-medium text-[#F4F1EA] inline-flex items-center justify-center gap-2"
+        >
+          <Wind className="w-4 h-4" aria-hidden="true" />
+          Tengo ganas: respirar
+        </button>
+      ) : null}
 
-        <div className="divide-y divide-[#222B33]">
-          {recentLogs.map((item) => (
-            <div
-              key={item.id}
-              className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-4"
+      {phase === 'observe' && portrait ? (
+        <div className="space-y-2">
+          <HabitPortrait {...portrait} />
+          {observeElapsed + 1 >= plan.observeDays ? (
+            <button
+              onClick={onStartReduce}
+              className="pressable w-full min-h-[44px] rounded-xl text-sm text-[#A8D4B5]"
             >
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-[#F1F3F5] truncate">
-                  {item.type === 'lapse'
-                    ? `Reflective check-in · ${item.triggerTag}`
-                    : item.type === 'reward_deposit'
-                    ? `Saved $${item.amountUsd} toward reward`
-                    : `${item.triggerTag} · Habit win`}
-                </p>
-                {item.note ? (
-                  <p className="text-xs text-[#94A3B2] mt-0.5 truncate">{item.note}</p>
-                ) : null}
-              </div>
-              <span className="text-xs text-[#94A3B2] whitespace-nowrap shrink-0 tabular-nums">
-                {formatRelativeTime(item.createdAtMs)}
-              </span>
-            </div>
-          ))}
+              Empezar reducción · media {observedAverage(plan, nowMs)}/día
+            </button>
+          ) : null}
         </div>
+      ) : null}
+
+      {phase === 'recover' ? (
+        <p className="text-sm text-[#B7C3CE] leading-relaxed">
+          Recuperación de 48 h. El día 0 no se borra.
+        </p>
+      ) : null}
+
+      {phase !== 'quit' && phase !== 'observe' ? (
+        <section>
+          <p className="text-sm text-[#B7C3CE] mb-2">Si llega la gana</p>
+          <div className="flex flex-wrap gap-2">
+            {triggers.slice(0, 3).map((trigger) => (
+              <button
+                key={trigger.id}
+                onClick={() => onSelectTrigger(trigger)}
+                className="pressable min-h-[44px] px-4 rounded-xl bg-[#1A2229] border border-[#3A4652] text-sm text-[#F4F1EA]"
+              >
+                {trigger.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <section aria-label="Caja actual" className="glass-card rounded-2xl px-[16px] py-[12px]">
+        <div className="flex items-center justify-between gap-[8px]">
+          <p className="type-label text-[#8f9d77]">Caja actual</p>
+          <button
+            type="button"
+            onClick={onEditPack}
+            aria-label="Ajustar la caja"
+            className="pressable -mr-[8px] -mt-[6px] flex min-h-[44px] min-w-[44px] items-center justify-center text-[#9AABBA]"
+          >
+            <Settings className="h-[18px] w-[18px]" strokeWidth={1.75} />
+          </button>
+        </div>
+        <div className="mt-[4px] flex items-baseline gap-[8px]">
+          <p className="m-0 text-[32px] font-bold leading-[36px] tracking-[-0.03em] text-white tabular-nums">
+            {remainingInPack(plan)}
+          </p>
+          <p className="m-0 text-[15px] leading-[20px] text-[#9AABBA]">quedan</p>
+        </div>
+        <p className="mt-[4px] text-[13px] leading-[18px] text-[#D5DDE4]">
+          {smokedFromOpenPack(plan)} fumados de {plan.cigsPerPack}
+        </p>
+        <div
+          className="mt-[10px] h-[6px] overflow-hidden rounded-full bg-white/10"
+          role="progressbar"
+          aria-label="Cigarros que quedan en la caja"
+          aria-valuemin={0}
+          aria-valuemax={plan.cigsPerPack}
+          aria-valuenow={remainingInPack(plan)}
+        >
+          <div
+            className="progress-fill h-full rounded-full bg-[#8f9d77] origin-left"
+            style={{
+              transform: `scaleX(${remainingInPack(plan) / Math.max(1, plan.cigsPerPack)})`,
+            }}
+          />
+        </div>
+        <div className="mt-[12px] grid grid-cols-2 gap-[12px]">
+          <div>
+            <p className="m-0 text-[12px] leading-[16px] text-[#9AABBA]">En cajas</p>
+            <p className="mt-[2px] m-0 text-[16px] font-semibold leading-[20px] text-white tabular-nums">
+              {formatMoney(spentOnPacks(plan))}
+            </p>
+          </div>
+          <div>
+            <p className="m-0 text-[12px] leading-[16px] text-[#9AABBA]">Fumado</p>
+            <p className="mt-[2px] m-0 text-[16px] font-semibold leading-[20px] text-white tabular-nums">
+              {formatMoney(spentOnSmoked(plan))}
+            </p>
+          </div>
+        </div>
+        <p className="mt-[8px] text-[12px] leading-[16px] text-[#9AABBA]">
+          Por cigarro {formatMoney(pricePerCig(plan))}
+        </p>
+        <button
+          type="button"
+          onClick={onBuyPack}
+          className="pressable mt-[12px] w-full min-h-[44px] rounded-xl border border-[#3A4652] bg-[#1A2229] text-sm font-medium text-[#F4F1EA]"
+        >
+          Compré una caja
+        </button>
       </section>
+      </div>
     </div>
   );
 }
